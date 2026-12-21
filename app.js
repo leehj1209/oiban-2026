@@ -20,8 +20,10 @@
       "우리 오이반 6학년 친구들, 졸업을 진심으로 축하해요! 🎓\n\n" +
       "버들초에서 함께 웃고 떠들던 날들이 벌써 그리워요. 앞으로 살면서 새로운 친구와 선생님을 만나며 하루하루 자라 가겠지요.\n\n" +
       "기쁜 날도, 지치는 날도 언제든 이곳에 들러 한 줄 안부를 남겨요. 선생님은 늘 이 방에 들어와 여러분의 소식을 읽고 기다릴게요. 🌱",
-    ENTRY_PASSWORD: "2667",
-    TEACHER_PASSWORD: "teacher2667",
+    // 미리보기(로컬) 모드에서만 쓰는 해시값이에요. 온라인 모드에서는 Supabase RPC가 확인해요.
+    // (평문 비밀번호는 소스 코드 어디에도 저장하지 않아요.)
+    LOCAL_ENTRY_HASH: "95x91q",
+    LOCAL_TEACHER_HASH: "v9hvuc",
     TAGS: ["안부", "일상·학교", "만남 제안", "응원·감사"],
     DEFAULT_TAG: "안부",
     SUPABASE_URL: "",
@@ -48,13 +50,25 @@
   const ALL_STAGE = "전체";
   const STAGES = ["중학교", "고등학교", "성인"];
 
+  // 사진 첨부 제한 — supabase-setup.sql의 char_length(image_data) <= 600000 과 맞춰요.
+  const IMAGE_LIMITS = {
+    maxSide: 960,             // 가로·세로 최대 960px
+    quality: 0.78,            // JPEG 품질 0.78에서 시작
+    maxDataLength: 600000,    // data URL 문자열 최대 길이(≈ 원본 JPEG 450KB 이하)
+    maxSourceBytes: 25 * 1024 * 1024  // 25MB보다 큰 원본은 받지 않아요
+  };
+  // data URL은 반드시 이 형식(이미지 + base64)만 img.src에 넣어요. (XSS 방지)
+  const SAFE_IMAGE_RE = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+
   /* ──────────────────────────────────────────────────────────
      2. 저장소(localStorage) 도우미
      ────────────────────────────────────────────────────────── */
   const STORAGE_PREFIX = "oiban2026:";
   const K = {
     entered: STORAGE_PREFIX + "entered-hash",
+    roomCode: STORAGE_PREFIX + "room-code",
     teacher: STORAGE_PREFIX + "teacher-mode",
+    teacherCode: STORAGE_PREFIX + "teacher-code",
     posts: STORAGE_PREFIX + "posts",
     comments: STORAGE_PREFIX + "comments",
     liked: STORAGE_PREFIX + "liked",
@@ -84,13 +98,25 @@
     }
   };
 
-  // 비밀번호를 그대로 저장하지 않고 짧은 해시로 바꿔 둬요. (입장 여부 기억용)
+  // 비밀번호를 그대로 저장하지 않고 짧은 해시로 바꿔 둬요. (미리보기 모드의 해시 비교·입장 기억용)
   function hashText(text) {
     let h = 5381;
     for (let i = 0; i < text.length; i++) {
       h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
     }
     return h.toString(36);
+  }
+
+  // 미리보기(로컬) 모드에서만 쓰는 해시 비교예요. 온라인 모드에서는 서버 RPC가 확인해요.
+  const LOCAL_ENTRY_HASH = String(CFG.LOCAL_ENTRY_HASH || DEFAULTS.LOCAL_ENTRY_HASH);
+  const LOCAL_TEACHER_HASH = String(CFG.LOCAL_TEACHER_HASH || DEFAULTS.LOCAL_TEACHER_HASH);
+  const LOCAL_ENTERED_MARK = hashText("oiban-gate:ok");
+
+  function isLocalRoomCode(code) {
+    return hashText("oiban-demo-entry:" + String(code || "")) === LOCAL_ENTRY_HASH;
+  }
+  function isLocalTeacherCode(code) {
+    return hashText("oiban-demo-teacher:" + String(code || "")) === LOCAL_TEACHER_HASH;
   }
 
   function makeId() {
@@ -247,21 +273,36 @@
         })
       };
     },
+    verifyRoom: async function (code) {
+      return isLocalRoomCode(code);
+    },
+    verifyTeacher: async function (roomCode, teacherCode) {
+      // 미리보기 모드는 이미 입장 게이트를 지난 브라우저 안에서만 쓰여요.
+      // (새로고침 후에는 입장 코드를 기억하지 않으므로 선생님 해시만 확인해요.)
+      return isLocalTeacherCode(teacherCode);
+    },
     createPost: async function (data) {
       seedLocal();
       const posts = storage.get(K.posts, []);
+      const imageData = isSafeImageData(data.image_data) ? data.image_data : null;
       const post = {
         id: makeId(),
         author: data.author,
         stage: normalizeStage(data.stage),
         tag: data.tag,
         content: data.content,
+        image_data: imageData,
         hearts: 0,
         is_teacher: !!data.is_teacher,
         created_at: new Date().toISOString()
       };
       posts.push(post);
-      storage.set(K.posts, posts);
+      if (!storage.set(K.posts, posts)) {
+        // 기기 저장 공간(localStorage)이 가득 찼어요.
+        const err = new Error("저장 공간이 부족해요");
+        err.code = "STORAGE_FULL";
+        throw err;
+      }
       return post;
     },
     deletePost: async function (id) {
@@ -270,11 +311,11 @@
       storage.set(K.posts, posts);
       storage.set(K.comments, comments);
     },
-    setHearts: async function (id, hearts) {
+    toggleHeart: async function (id, delta) {
       const posts = storage.get(K.posts, []);
       const post = posts.find(function (p) { return p.id === id; });
       if (post) {
-        post.hearts = Math.max(0, Number(hearts) || 0);
+        post.hearts = Math.max(0, (Number(post.hearts) || 0) + (delta >= 0 ? 1 : -1));
         storage.set(K.posts, posts);
         return post.hearts;
       }
@@ -300,6 +341,8 @@
     }
   };
 
+  // 온라인 모드: 테이블 직접 접근은 모두 막혀 있고, 아래 RPC 함수로만 읽고 써요.
+  //  비밀번호(입장·선생님)는 매 요청마다 함수 인자로 넘겨 서버 데이터베이스가 확인해요.
   const supabaseApi = {
     headers: function (extra) {
       const base = {
@@ -309,14 +352,28 @@
       };
       return Object.assign(base, extra || {});
     },
-    request: async function (path, options) {
-      const res = await fetch(SUPABASE_URL + "/rest/v1/" + path, options);
+    rpc: async function (fn, args) {
+      const res = await fetch(SUPABASE_URL + "/rest/v1/rpc/" + fn, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(args || {})
+      });
       if (!res.ok) {
         let detail = "";
         try { detail = await res.text(); } catch (err) { /* 무시 */ }
+        let serverMessage = detail || "";
+        try {
+          const parsed = JSON.parse(detail);
+          serverMessage = parsed.message || parsed.error_description || parsed.error || detail;
+        } catch (err) { /* JSON이 아니면 그대로 둬요 */ }
         const error = new Error("Supabase 요청 실패 (" + res.status + ")");
         error.status = res.status;
         error.detail = detail;
+        error.serverMessage = String(serverMessage || "");
+        if (/INVALID_ROOM_CODE/i.test(error.serverMessage)) error.code = "INVALID_ROOM_CODE";
+        else if (/INVALID_TEACHER_CODE/i.test(error.serverMessage)) error.code = "INVALID_TEACHER_CODE";
+        else if (/INVALID_IMAGE/i.test(error.serverMessage)) error.code = "INVALID_IMAGE";
+        else if (/POST_NOT_FOUND/i.test(error.serverMessage)) error.code = "POST_NOT_FOUND";
         throw error;
       }
       if (res.status === 204) return null;
@@ -324,61 +381,65 @@
       if (!text) return null;
       try { return JSON.parse(text); } catch (err) { return null; }
     },
+    verifyRoom: async function (code) {
+      const ok = await this.rpc("verify_room_code", { p_room_code: String(code || "") });
+      return ok === true;
+    },
+    verifyTeacher: async function (roomCode, teacherCode) {
+      const ok = await this.rpc("verify_teacher_code", {
+        p_room_code: String(roomCode || ""),
+        p_teacher_code: String(teacherCode || "")
+      });
+      return ok === true;
+    },
     fetchAll: async function () {
-      const results = await Promise.all([
-        this.request("posts?select=id,author,tag,stage,content,hearts,is_teacher,created_at&order=created_at.desc", { headers: this.headers() }),
-        this.request("comments?select=*&order=created_at.asc", { headers: this.headers() })
-      ]);
+      const data = await this.rpc("get_feed", { p_room_code: state.roomCode });
       return {
-        posts: Array.isArray(results[0]) ? results[0] : [],
-        comments: Array.isArray(results[1]) ? results[1] : []
+        posts: data && Array.isArray(data.posts) ? data.posts : [],
+        comments: data && Array.isArray(data.comments) ? data.comments : []
       };
     },
     createPost: async function (data) {
-      const rows = await this.request("posts", {
-        method: "POST",
-        headers: this.headers({ "Prefer": "return=representation" }),
-        body: JSON.stringify({
-          author: data.author,
-          tag: data.tag,
-          stage: normalizeStage(data.stage),
-          content: data.content,
-          is_teacher: !!data.is_teacher
-        })
+      return await this.rpc("create_post", {
+        p_room_code: state.roomCode,
+        p_author: data.author,
+        p_stage: normalizeStage(data.stage),
+        p_tag: data.tag,
+        p_content: data.content,
+        p_image_data: isSafeImageData(data.image_data) ? data.image_data : null,
+        p_teacher_code: data.is_teacher ? (state.teacherCode || null) : null
       });
-      return Array.isArray(rows) ? rows[0] : rows;
     },
     deletePost: async function (id) {
-      await this.request("posts?id=eq." + encodeURIComponent(id), {
-        method: "DELETE",
-        headers: this.headers()
+      await this.rpc("delete_post", {
+        p_room_code: state.roomCode,
+        p_teacher_code: state.teacherCode || "",
+        p_post_id: id
       });
     },
-    setHearts: async function (id, hearts) {
-      const rows = await this.request("posts?id=eq." + encodeURIComponent(id), {
-        method: "PATCH",
-        headers: this.headers({ "Prefer": "return=representation" }),
-        body: JSON.stringify({ hearts: Math.max(0, Number(hearts) || 0) })
+    toggleHeart: async function (id, delta) {
+      const result = await this.rpc("toggle_heart", {
+        p_room_code: state.roomCode,
+        p_post_id: id,
+        p_delta: delta >= 0 ? 1 : -1
       });
-      return Array.isArray(rows) && rows[0] ? Number(rows[0].hearts) : Number(hearts) || 0;
+      const n = Number(result);
+      return isFinite(n) ? n : null;
     },
     addComment: async function (data) {
-      const rows = await this.request("comments", {
-        method: "POST",
-        headers: this.headers({ "Prefer": "return=representation" }),
-        body: JSON.stringify({
-          post_id: data.post_id,
-          author: data.author,
-          content: data.content,
-          is_teacher: !!data.is_teacher
-        })
+      return await this.rpc("create_comment", {
+        p_room_code: state.roomCode,
+        p_post_id: data.post_id,
+        p_author: data.author,
+        p_content: data.content,
+        p_teacher_code: data.is_teacher ? (state.teacherCode || null) : null
       });
-      return Array.isArray(rows) ? rows[0] : rows;
     },
     deleteComment: async function (id) {
-      await this.request("comments?id=eq." + encodeURIComponent(id), {
-        method: "DELETE",
-        headers: this.headers()
+      await this.rpc("delete_comment", {
+        p_room_code: state.roomCode,
+        p_teacher_code: state.teacherCode || "",
+        p_comment_id: id
       });
     }
   };
@@ -391,6 +452,13 @@
   const state = {
     entered: false,
     isTeacher: false,
+    roomCode: "",
+    teacherCode: "",
+    gateBusy: false,
+    teacherBusy: false,
+    imageData: "",
+    imageMeta: null,
+    imageBusy: false,
     loadedOnce: false,
     posts: [],
     comments: [],
@@ -414,6 +482,7 @@
     gateCard: document.querySelector("#gate-form"),
     gatePassword: $("gate-password"),
     gateError: $("gate-error"),
+    gateSubmit: $("gate-submit"),
 
     app: $("app"),
     brandTitle: $("brand-title"),
@@ -438,6 +507,12 @@
     postError: $("post-error"),
     postCount: $("post-count"),
     postSubmit: $("post-submit"),
+    postImage: $("post-image"),
+    imagePickBtn: $("image-pick-btn"),
+    imagePreview: $("image-preview"),
+    imagePreviewImg: $("image-preview-img"),
+    imagePreviewMeta: $("image-preview-meta"),
+    imageRemoveBtn: $("image-remove-btn"),
 
     searchInput: $("search-input"),
     stageTabs: $("stage-tabs"),
@@ -465,6 +540,10 @@
     confirmTitle: $("confirm-title"),
     confirmMessage: $("confirm-message"),
     confirmOk: $("confirm-ok"),
+
+    lightbox: $("lightbox"),
+    lightboxImg: $("lightbox-img"),
+    lightboxClose: $("lightbox-close"),
 
     toast: $("toast")
   };
@@ -770,7 +849,7 @@
     els.gateCard.classList.add("shake");
   }
 
-  function handleGateSubmit(event) {
+  async function handleGateSubmit(event) {
     event.preventDefault();
     const value = els.gatePassword.value.trim();
     if (value.length === 0) {
@@ -778,13 +857,30 @@
       els.gatePassword.focus();
       return;
     }
-    if (value === String(CFG.ENTRY_PASSWORD)) {
-      storage.set(K.entered, hashText("oiban-gate:" + CFG.ENTRY_PASSWORD));
-      els.gateError.hidden = true;
-      enterApp();
-    } else {
-      showGateError("비밀번호가 맞지 않아요. 다시 한 번 확인해 주세요.");
-      els.gatePassword.select();
+    if (state.gateBusy) return;
+    state.gateBusy = true;
+    els.gateSubmit.disabled = true;
+    els.gateSubmit.textContent = "확인 중…";
+    try {
+      // 온라인 모드는 Supabase RPC가, 미리보기 모드는 해시 비교가 확인해요.
+      const ok = await api.verifyRoom(value);
+      if (ok) {
+        state.roomCode = value;
+        if (MODE === "online") storage.set(K.roomCode, value);
+        else storage.set(K.entered, LOCAL_ENTERED_MARK);
+        els.gateError.hidden = true;
+        enterApp();
+      } else {
+        showGateError("비밀번호가 맞지 않아요. 다시 한 번 확인해 주세요.");
+        els.gatePassword.select();
+      }
+    } catch (err) {
+      console.warn("[오이반] 입장 확인 실패:", err);
+      showGateError("지금은 확인할 수 없어요. 인터넷 연결을 확인하고 잠시 후 다시 시도해 주세요.");
+    } finally {
+      state.gateBusy = false;
+      els.gateSubmit.disabled = false;
+      els.gateSubmit.textContent = "안부방 들어가기";
     }
   }
 
@@ -795,22 +891,53 @@
     state.entered = true;
 
     state.nameDraft = typeof storage.get(K.name, "") === "string" ? storage.get(K.name, "") : "";
-    state.isTeacher = storage.get(K.teacher, false) === true;
+    state.isTeacher = false;
+    state.teacherCode = "";
 
-    applyTeacherUI();
-    if (MODE === "local") seedLocal();
-    if (MODE === "online") renderLoading();
+    if (MODE === "local") {
+      state.isTeacher = storage.get(K.teacher, false) === true;
+      applyTeacherUI();
+      seedLocal();
+    } else {
+      applyTeacherUI();
+      restoreTeacherMode();
+      renderLoading();
+    }
     refreshStageTabs();
     loadData({ force: true });
     startTimers();
+  }
+
+  // 온라인 모드에서 새로고침 후에도 선생님 모드를 이어 가려면 서버에 한 번 더 확인해요.
+  async function restoreTeacherMode() {
+    const saved = storage.get(K.teacherCode, "");
+    if (typeof saved !== "string" || saved.length === 0) return;
+    try {
+      const ok = await api.verifyTeacher(state.roomCode, saved);
+      if (ok && state.entered) {
+        state.teacherCode = saved;
+        state.isTeacher = true;
+        storage.set(K.teacher, true);
+        applyTeacherUI();
+        if (state.loadedOnce) renderFeed();
+      } else if (!ok) {
+        storage.remove(K.teacherCode);
+        storage.remove(K.teacher);
+      }
+    } catch (err) {
+      console.warn("[오이반] 선생님 모드 복원 실패:", err);
+    }
   }
 
   function lockApp() {
     stopTimers();
     closeDialog(els.teacherDialog);
     closeDialog(els.confirmDialog);
+    closeLightbox();
     state.entered = false;
     state.isTeacher = false;
+    state.roomCode = "";
+    state.teacherCode = "";
     state.loadedOnce = false;
     state.posts = [];
     state.comments = [];
@@ -822,8 +949,11 @@
     state.drafts.clear();
     state.pendingRender = false;
     state.highlightPostId = null;
+    clearPostImage();
     storage.remove(K.entered);
+    storage.remove(K.roomCode);
     storage.remove(K.teacher);
+    storage.remove(K.teacherCode);
     els.searchInput.value = "";
     els.feed.replaceChildren();
     els.emptyState.hidden = true;
@@ -876,9 +1006,20 @@
     } else if (!state.isTeacher) {
       // 아주 오래된 브라우저용 간단한 대체 경로
       const input = window.prompt("선생님 관리 비밀번호를 입력해 주세요.");
-      if (input !== null && input.trim() === String(CFG.TEACHER_PASSWORD)) {
-        setTeacherMode(true);
-        toast("선생님 모드가 켜졌어요 🌷");
+      if (input !== null && input.trim().length > 0) {
+        const value = input.trim();
+        api.verifyTeacher(state.roomCode, value).then(function (ok) {
+          if (ok) {
+            state.teacherCode = value;
+            setTeacherMode(true);
+            toast("선생님 모드가 켜졌어요 🌷");
+          } else {
+            toast("선생님 비밀번호가 맞지 않아요");
+          }
+        }).catch(function (err) {
+          console.warn("[오이반] 선생님 비밀번호 확인 실패:", err);
+          toast("지금은 확인할 수 없어요. 잠시 후 다시 시도해 주세요.");
+        });
       }
       return;
     }
@@ -887,29 +1028,57 @@
     }
   }
 
-  function handleTeacherSubmit(event) {
+  async function handleTeacherSubmit(event) {
     event.preventDefault();
     const value = els.teacherPassword.value.trim();
-    if (value === String(CFG.TEACHER_PASSWORD)) {
-      if (!els.postAuthor.disabled) {
-        const typed = els.postAuthor.value.trim();
-        if (typed) { state.nameDraft = typed; storage.set(K.name, typed); }
-      }
-      setTeacherMode(true);
-      closeDialog(els.teacherDialog);
-      toast("선생님 모드가 켜졌어요 🌷");
-    } else {
-      els.teacherError.textContent = "비밀번호가 맞지 않아요. 다시 확인해 주세요.";
+    if (value.length === 0) {
+      els.teacherError.textContent = "비밀번호를 입력해 주세요.";
       els.teacherError.hidden = false;
-      els.teacherPassword.select();
+      els.teacherPassword.focus();
+      return;
+    }
+    if (state.teacherBusy) return;
+    state.teacherBusy = true;
+    const submitBtn = els.teacherForm.querySelector("button[type=submit]");
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const ok = await api.verifyTeacher(state.roomCode, value);
+      if (ok) {
+        if (!els.postAuthor.disabled) {
+          const typed = els.postAuthor.value.trim();
+          if (typed) { state.nameDraft = typed; storage.set(K.name, typed); }
+        }
+        state.teacherCode = value;
+        setTeacherMode(true);
+        closeDialog(els.teacherDialog);
+        toast("선생님 모드가 켜졌어요 🌷");
+      } else {
+        els.teacherError.textContent = "비밀번호가 맞지 않아요. 다시 확인해 주세요.";
+        els.teacherError.hidden = false;
+        els.teacherPassword.select();
+      }
+    } catch (err) {
+      console.warn("[오이반] 선생님 비밀번호 확인 실패:", err);
+      els.teacherError.textContent = "지금은 확인할 수 없어요. 잠시 후 다시 시도해 주세요.";
+      els.teacherError.hidden = false;
+    } finally {
+      state.teacherBusy = false;
+      if (submitBtn) submitBtn.disabled = false;
     }
   }
 
   function setTeacherMode(on) {
     state.isTeacher = !!on;
-    storage.set(K.teacher, state.isTeacher);
+    if (MODE === "online") {
+      if (state.isTeacher && state.teacherCode) storage.set(K.teacherCode, state.teacherCode);
+      else storage.remove(K.teacherCode);
+      storage.remove(K.teacher);
+    } else {
+      storage.set(K.teacher, state.isTeacher);
+    }
+    if (!state.isTeacher) state.teacherCode = "";
     applyTeacherUI();
-    renderFeed();
+    if (state.entered) renderFeed();
   }
 
   function handleTeacherLogout() {
@@ -1024,6 +1193,12 @@
       }
     } catch (err) {
       console.warn("[오이반] 데이터를 불러오지 못했어요:", err);
+      if (err && err.code === "INVALID_ROOM_CODE" && state.entered) {
+        // 입장 번호가 바뀌었거나 더 이상 유효하지 않아요 → 다시 비밀번호를 받아요.
+        lockApp();
+        showGateError("입장 비밀번호가 바뀌어 다시 입력이 필요해요.");
+        return;
+      }
       state.onlineError = err;
       if (!state.loadedOnce) renderLoadError(err);
       updateFeedMeta();
@@ -1182,6 +1357,7 @@
 
     /* ── 본문 ── */
     const content = el("p", "post-content", post.content);
+    const imageFigure = renderPostImage(post);
 
     /* ── 공감 버튼 줄 ── */
     const foot = el("footer", "post-foot");
@@ -1212,9 +1388,29 @@
 
     article.appendChild(head);
     article.appendChild(content);
+    if (imageFigure) article.appendChild(imageFigure);
     article.appendChild(foot);
     article.appendChild(commentsWrap);
     return article;
+  }
+
+  // 글에 붙은 사진: 안전한 data URL 형식일 때만 img.src에 넣어요. (XSS 방지)
+  function renderPostImage(post) {
+    if (!post || !isSafeImageData(post.image_data)) return null;
+    const figure = el("div", "post-image");
+    const btn = el("button", "post-image-btn");
+    btn.type = "button";
+    btn.setAttribute("aria-label", "사진 크게 보기");
+    const img = document.createElement("img");
+    img.className = "post-image-img";
+    img.alt = (post.author || "친구") + " 님이 올린 사진";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.src = post.image_data;
+    btn.appendChild(img);
+    btn.addEventListener("click", function () { openLightbox(post.image_data, img.alt); });
+    figure.appendChild(btn);
+    return figure;
   }
 
   function renderComment(comment) {
@@ -1382,6 +1578,138 @@
     els.postCount.classList.toggle("near-limit", len > LIMITS.content - 50);
   }
 
+  /* ── 사진 첨부 도우미 (로컬·온라인 공통) ── */
+  function isSafeImageData(value) {
+    return typeof value === "string" &&
+      value.length > 22 &&
+      value.length <= IMAGE_LIMITS.maxDataLength &&
+      SAFE_IMAGE_RE.test(value);
+  }
+
+  function imageSizeLabel(dataUrl) {
+    const comma = dataUrl.indexOf(",");
+    const b64 = comma >= 0 ? dataUrl.length - comma - 1 : dataUrl.length;
+    const bytes = Math.floor(b64 * 3 / 4);
+    return bytes >= 1024 ? Math.round(bytes / 1024) + "KB" : bytes + "B";
+  }
+
+  function loadImageFromFile(file) {
+    return new Promise(function (resolve, reject) {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = function () { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("IMAGE_LOAD_FAILED")); };
+      img.src = url;
+    });
+  }
+
+  // 선택한 사진을 <canvas>에서 최대 960px·JPEG 0.78 품질로 줄여
+  // data URL 길이 600,000자(≈ 원본 450KB) 이하로 맞춰요.
+  async function compressImage(file) {
+    const img = await loadImageFromFile(file);
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (!srcW || !srcH) throw new Error("IMAGE_LOAD_FAILED");
+
+    const fitScale = Math.min(1, IMAGE_LIMITS.maxSide / Math.max(srcW, srcH));
+    let w = Math.max(1, Math.round(srcW * fitScale));
+    let h = Math.max(1, Math.round(srcH * fitScale));
+
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("IMAGE_PROCESS_FAILED");
+
+    const qualities = [IMAGE_LIMITS.quality, 0.72, 0.66, 0.6, 0.54, 0.48, 0.42];
+    for (let pass = 0; pass < 6; pass++) {
+      canvas.width = w;
+      canvas.height = h;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      for (let i = 0; i < qualities.length; i++) {
+        const dataUrl = canvas.toDataURL("image/jpeg", qualities[i]);
+        if (isSafeImageData(dataUrl)) return { dataUrl: dataUrl, width: w, height: h };
+      }
+      w = Math.max(1, Math.round(w * 0.85));
+      h = Math.max(1, Math.round(h * 0.85));
+    }
+    throw new Error("IMAGE_TOO_BIG");
+  }
+
+  function renderImagePreview() {
+    const has = isSafeImageData(state.imageData);
+    els.imagePreview.hidden = !has;
+    if (has) {
+      els.imagePreviewImg.src = state.imageData;
+      const dims = state.imageMeta ? (state.imageMeta.width + "×" + state.imageMeta.height + " · ") : "";
+      els.imagePreviewMeta.textContent = "사진 1장 · " + dims + "약 " + imageSizeLabel(state.imageData);
+    } else {
+      els.imagePreviewImg.removeAttribute("src");
+      els.imagePreviewMeta.textContent = "";
+    }
+    els.imagePickBtn.classList.toggle("has-image", has);
+    els.imagePickBtn.textContent = state.imageBusy
+      ? "사진 준비 중…"
+      : (has ? "📷 다른 사진으로 바꾸기" : "📷 사진 올리기 (선택, 1장)");
+  }
+
+  function clearPostImage() {
+    state.imageData = "";
+    state.imageMeta = null;
+    state.imageBusy = false;
+    if (els.postImage) els.postImage.value = "";
+    renderImagePreview();
+  }
+
+  async function handleImageChange() {
+    const file = els.postImage.files && els.postImage.files[0];
+    if (!file || state.imageBusy) return;
+    if (!/^image\//i.test(file.type || "")) {
+      toast("사진 파일만 올릴 수 있어요");
+      els.postImage.value = "";
+      return;
+    }
+    if (typeof file.size === "number" && file.size > IMAGE_LIMITS.maxSourceBytes) {
+      toast("사진이 너무 커요. 25MB 이하 사진을 골라 주세요");
+      els.postImage.value = "";
+      return;
+    }
+    state.imageBusy = true;
+    renderImagePreview();
+    if (!els.postError.hidden) setPostError("");
+    try {
+      const result = await compressImage(file);
+      state.imageData = result.dataUrl;
+      state.imageMeta = { width: result.width, height: result.height };
+    } catch (err) {
+      console.warn("[오이반] 사진 준비 실패:", err);
+      state.imageData = "";
+      state.imageMeta = null;
+      if (err && err.message === "IMAGE_TOO_BIG") toast("사진을 450KB 이하로 줄이지 못했어요. 다른 사진으로 다시 시도해 주세요");
+      else toast("사진을 불러오지 못했어요. 다른 사진으로 다시 시도해 주세요");
+      els.postImage.value = "";
+    } finally {
+      state.imageBusy = false;
+      renderImagePreview();
+    }
+  }
+
+  /* ── 사진 크게 보기 (라이트박스) ── */
+  function openLightbox(dataUrl, altText) {
+    if (!isSafeImageData(dataUrl)) return;
+    els.lightboxImg.src = dataUrl;
+    els.lightboxImg.alt = altText || "사진 크게 보기";
+    if (typeof els.lightbox.showModal === "function") {
+      if (!els.lightbox.open) els.lightbox.showModal();
+    } else {
+      toast("이 브라우저에서는 사진 크게 보기를 지원하지 않아요");
+    }
+  }
+
+  function closeLightbox() {
+    if (els.lightbox && els.lightbox.open) els.lightbox.close();
+  }
+
   async function handlePostSubmit(event) {
     event.preventDefault();
     if (state.actionBusy) return;
@@ -1413,6 +1741,18 @@
       return;
     }
 
+    if (state.imageBusy) {
+      setPostError("사진을 준비하는 중이에요. 잠시만 기다렸다가 다시 눌러 주세요.");
+      return;
+    }
+    if (isTeacherPost && MODE === "online" && !state.teacherCode) {
+      setTeacherMode(false);
+      setPostError("선생님 인증이 풀렸어요. 다시 로그인해 주세요.");
+      return;
+    }
+
+    const imageData = isSafeImageData(state.imageData) ? state.imageData : null;
+
     setPostError("");
     state.actionBusy = true;
     els.postSubmit.disabled = true;
@@ -1424,6 +1764,7 @@
         stage: stage,
         tag: tag,
         content: content,
+        image_data: imageData,
         is_teacher: isTeacherPost
       });
 
@@ -1431,6 +1772,7 @@
 
       els.postContent.value = "";
       updatePostCounter();
+      clearPostImage();
 
       // 새 글이 보이도록 필터를 풀어요.
       state.activeTag = ALL_TAG;
@@ -1449,7 +1791,19 @@
       }
     } catch (err) {
       console.warn("[오이반] 글 올리기 실패:", err);
-      setPostError("글을 올리지 못했어요. 잠시 후 다시 시도해 주세요.");
+      if (err && err.code === "INVALID_ROOM_CODE") {
+        lockApp();
+        showGateError("입장 비밀번호가 바뀌어 다시 입력이 필요해요.");
+      } else if (err && err.code === "INVALID_TEACHER_CODE") {
+        setTeacherMode(false);
+        setPostError("선생님 인증이 풀렸어요. 다시 로그인해 주세요.");
+      } else if (err && err.code === "STORAGE_FULL") {
+        setPostError("이 기기의 저장 공간이 부족해 저장하지 못했어요. 사진 없는 글이나 더 작은 사진으로 다시 시도해 주세요.");
+      } else if (err && err.code === "INVALID_IMAGE") {
+        setPostError("사진 형식이 올바르지 않아요. 다른 사진으로 다시 시도해 주세요.");
+      } else {
+        setPostError("글을 올리지 못했어요. 잠시 후 다시 시도해 주세요.");
+      }
     } finally {
       state.actionBusy = false;
       els.postSubmit.disabled = false;
@@ -1484,6 +1838,11 @@
       toast("댓글은 " + LIMITS.comment + "자까지 쓸 수 있어요");
       return;
     }
+    if (isTeacherComment && MODE === "online" && !state.teacherCode) {
+      setTeacherMode(false);
+      toast("선생님 인증이 풀렸어요. 다시 로그인해 주세요");
+      return;
+    }
 
     state.actionBusy = true;
     if (submitBtn) submitBtn.disabled = true;
@@ -1506,7 +1865,15 @@
     } catch (err) {
       console.warn("[오이반] 댓글 올리기 실패:", err);
       if (submitBtn) submitBtn.disabled = false;
-      toast("댓글을 올리지 못했어요. 잠시 후 다시 시도해 주세요.");
+      if (err && err.code === "INVALID_ROOM_CODE") {
+        lockApp();
+        showGateError("입장 비밀번호가 바뀌어 다시 입력이 필요해요.");
+      } else if (err && err.code === "INVALID_TEACHER_CODE") {
+        setTeacherMode(false);
+        toast("선생님 인증이 풀렸어요. 다시 로그인해 주세요");
+      } else {
+        toast("댓글을 올리지 못했어요. 잠시 후 다시 시도해 주세요.");
+      }
     } finally {
       state.actionBusy = false;
     }
@@ -1521,7 +1888,8 @@
 
     const wasLiked = isLiked(postId);
     const previousHearts = Number(post.hearts) || 0;
-    const nextHearts = Math.max(0, previousHearts + (wasLiked ? -1 : 1));
+    const delta = wasLiked ? -1 : 1;
+    const nextHearts = Math.max(0, previousHearts + delta);
 
     // 화면에는 바로 반영하고, 저장에 실패하면 되돌려요.
     post.hearts = nextHearts;
@@ -1529,7 +1897,7 @@
     renderFeed();
 
     try {
-      const saved = await api.setHearts(postId, nextHearts);
+      const saved = await api.toggleHeart(postId, delta);
       if (typeof saved === "number" && isFinite(saved)) post.hearts = saved;
       state.dataSig = "";
       renderFeed();
@@ -1537,8 +1905,13 @@
       console.warn("[오이반] 공감 저장 실패:", err);
       post.hearts = previousHearts;
       setLiked(postId, wasLiked);
-      toast("공감을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.");
-      renderFeed();
+      if (err && err.code === "INVALID_ROOM_CODE") {
+        lockApp();
+        showGateError("입장 비밀번호가 바뀌어 다시 입력이 필요해요.");
+      } else {
+        toast("공감을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.");
+      }
+      if (state.entered) renderFeed();
     } finally {
       state.likedBusy.delete(postId);
     }
@@ -1569,7 +1942,15 @@
       }
     } catch (err) {
       console.warn("[오이반] 글 삭제 실패:", err);
-      toast("삭제하지 못했어요. 잠시 후 다시 시도해 주세요.");
+      if (err && err.code === "INVALID_ROOM_CODE") {
+        lockApp();
+        showGateError("입장 비밀번호가 바뀌어 다시 입력이 필요해요.");
+      } else if (err && err.code === "INVALID_TEACHER_CODE") {
+        setTeacherMode(false);
+        toast("선생님 인증이 풀렸어요. 다시 로그인해 주세요");
+      } else {
+        toast("삭제하지 못했어요. 잠시 후 다시 시도해 주세요.");
+      }
     }
   }
 
@@ -1594,7 +1975,15 @@
       }
     } catch (err) {
       console.warn("[오이반] 댓글 삭제 실패:", err);
-      toast("삭제하지 못했어요. 잠시 후 다시 시도해 주세요.");
+      if (err && err.code === "INVALID_ROOM_CODE") {
+        lockApp();
+        showGateError("입장 비밀번호가 바뀌어 다시 입력이 필요해요.");
+      } else if (err && err.code === "INVALID_TEACHER_CODE") {
+        setTeacherMode(false);
+        toast("선생님 인증이 풀렸어요. 다시 로그인해 주세요");
+      } else {
+        toast("삭제하지 못했어요. 잠시 후 다시 시도해 주세요.");
+      }
     }
   }
 
@@ -1625,6 +2014,21 @@
     els.postAuthor.addEventListener("input", function () {
       state.nameDraft = els.postAuthor.value;
       if (!els.postError.hidden) setPostError("");
+    });
+
+    // 사진 첨부
+    els.postImage.addEventListener("change", handleImageChange);
+    els.imageRemoveBtn.addEventListener("click", function () {
+      clearPostImage();
+    });
+
+    // 사진 크게 보기(라이트박스) 닫기
+    els.lightboxClose.addEventListener("click", closeLightbox);
+    els.lightbox.addEventListener("click", function (event) {
+      if (event.target === els.lightbox) closeLightbox();
+    });
+    els.lightbox.addEventListener("close", function () {
+      els.lightboxImg.removeAttribute("src");
     });
 
     // 검색
@@ -1693,21 +2097,38 @@
   /* ──────────────────────────────────────────────────────────
      16. 시작
      ────────────────────────────────────────────────────────── */
-  function init() {
+  async function init() {
     applyConfig();
     buildStageSelect();
     buildTagSelect();
     buildFilters();
     updatePostCounter();
+    renderImagePreview();
     updateModeNote();
     bindEvents();
 
-    const savedHash = storage.get(K.entered, null);
-    const expectedHash = hashText("oiban-gate:" + CFG.ENTRY_PASSWORD);
-    if (savedHash && savedHash === expectedHash) {
-      enterApp();
-    } else {
+    if (MODE === "online") {
+      // 기기에 임시로 기억해 둔 입장 번호를 서버에 다시 확인한 뒤에만 들어가요.
+      const savedCode = storage.get(K.roomCode, "");
+      if (typeof savedCode === "string" && savedCode.length > 0) {
+        try {
+          const ok = await api.verifyRoom(savedCode);
+          if (ok) {
+            state.roomCode = savedCode;
+            enterApp();
+            return;
+          }
+          storage.remove(K.roomCode);
+        } catch (err) {
+          // 연결이 안 될 때는 저장해 둔 번호를 지우지 않아요.
+          console.warn("[오이반] 저장된 입장 번호 확인 실패:", err);
+        }
+      }
       showGate();
+    } else {
+      const saved = storage.get(K.entered, null);
+      if (saved && saved === LOCAL_ENTERED_MARK) enterApp();
+      else showGate();
     }
   }
 
