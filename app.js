@@ -50,11 +50,15 @@
   const ALL_STAGE = "전체";
   const STAGES = ["중학교", "고등학교", "성인"];
 
-  // 사진 첨부 제한 — supabase-setup.sql의 char_length(image_data) <= 600000 과 맞춰요.
+  // 사진 첨부 제한 — supabase-setup.sql의 posts_images_data_check(최대 4장)·
+  //  _valid_images_data(장당 450,000자 이하)와 맞춰요.
+  //  예전 1장 글(image_data) 호환은 legacyMaxDataLength(60만 자)까지 허용해요.
   const IMAGE_LIMITS = {
-    maxSide: 960,             // 가로·세로 최대 960px
-    quality: 0.78,            // JPEG 품질 0.78에서 시작
-    maxDataLength: 600000,    // data URL 문자열 최대 길이(≈ 원본 JPEG 450KB 이하)
+    maxCount: 4,                 // 한 글에 최대 4장
+    maxSide: 960,                // 가로·세로 최대 960px
+    quality: 0.78,               // JPEG 품질 0.78에서 시작
+    maxDataLength: 450000,       // 새 사진 1장당 data URL 최대 길이(≈ 원본 JPEG 330KB, 400KB 이하)
+    legacyMaxDataLength: 600000, // 예전 image_data 컬럼 호환용 최대 길이
     maxSourceBytes: 25 * 1024 * 1024  // 25MB보다 큰 원본은 받지 않아요
   };
   // data URL은 반드시 이 형식(이미지 + base64)만 img.src에 넣어요. (XSS 방지)
@@ -284,14 +288,15 @@
     createPost: async function (data) {
       seedLocal();
       const posts = storage.get(K.posts, []);
-      const imageData = isSafeImageData(data.image_data) ? data.image_data : null;
+      const imagesData = normalizePostImagesInput(data.images_data, data.image_data);
       const post = {
         id: makeId(),
         author: data.author,
         stage: normalizeStage(data.stage),
         tag: data.tag,
         content: data.content,
-        image_data: imageData,
+        image_data: imagesData.length ? imagesData[0] : null,
+        images_data: imagesData.length ? imagesData : null,
         hearts: 0,
         is_teacher: !!data.is_teacher,
         created_at: new Date().toISOString()
@@ -400,14 +405,16 @@
       };
     },
     createPost: async function (data) {
+      const imagesData = normalizePostImagesInput(data.images_data, data.image_data);
       return await this.rpc("create_post", {
         p_room_code: state.roomCode,
         p_author: data.author,
         p_stage: normalizeStage(data.stage),
         p_tag: data.tag,
         p_content: data.content,
-        p_image_data: isSafeImageData(data.image_data) ? data.image_data : null,
-        p_teacher_code: data.is_teacher ? (state.teacherCode || null) : null
+        p_image_data: null,
+        p_teacher_code: data.is_teacher ? (state.teacherCode || null) : null,
+        p_images_data: imagesData.length ? imagesData : null
       });
     },
     deletePost: async function (id) {
@@ -456,8 +463,7 @@
     teacherCode: "",
     gateBusy: false,
     teacherBusy: false,
-    imageData: "",
-    imageMeta: null,
+    images: [],          // [{ dataUrl, width, height }] — 한 글에 최대 4장
     imageBusy: false,
     loadedOnce: false,
     posts: [],
@@ -510,9 +516,7 @@
     postImage: $("post-image"),
     imagePickBtn: $("image-pick-btn"),
     imagePreview: $("image-preview"),
-    imagePreviewImg: $("image-preview-img"),
-    imagePreviewMeta: $("image-preview-meta"),
-    imageRemoveBtn: $("image-remove-btn"),
+    imageCount: $("image-count"),
 
     searchInput: $("search-input"),
     stageTabs: $("stage-tabs"),
@@ -542,8 +546,12 @@
     confirmOk: $("confirm-ok"),
 
     lightbox: $("lightbox"),
+    lightboxInner: $("lightbox-inner"),
     lightboxImg: $("lightbox-img"),
     lightboxClose: $("lightbox-close"),
+    lightboxPrev: $("lightbox-prev"),
+    lightboxNext: $("lightbox-next"),
+    lightboxCounter: $("lightbox-counter"),
 
     toast: $("toast")
   };
@@ -1357,7 +1365,7 @@
 
     /* ── 본문 ── */
     const content = el("p", "post-content", post.content);
-    const imageFigure = renderPostImage(post);
+    const imageFigure = renderPostImages(post);
 
     /* ── 공감 버튼 줄 ── */
     const foot = el("footer", "post-foot");
@@ -1394,22 +1402,48 @@
     return article;
   }
 
-  // 글에 붙은 사진: 안전한 data URL 형식일 때만 img.src에 넣어요. (XSS 방지)
-  function renderPostImage(post) {
-    if (!post || !isSafeImageData(post.image_data)) return null;
-    const figure = el("div", "post-image");
-    const btn = el("button", "post-image-btn");
-    btn.type = "button";
-    btn.setAttribute("aria-label", "사진 크게 보기");
-    const img = document.createElement("img");
-    img.className = "post-image-img";
-    img.alt = (post.author || "친구") + " 님이 올린 사진";
-    img.loading = "lazy";
-    img.decoding = "async";
-    img.src = post.image_data;
-    btn.appendChild(img);
-    btn.addEventListener("click", function () { openLightbox(post.image_data, img.alt); });
-    figure.appendChild(btn);
+  // 글에 붙은 사진(1~4장): 안전한 data URL 형식일 때만 img.src에 넣어요. (XSS 방지)
+  //  1장 → 기존처럼 크게 1장 / 2장 → 2열 나란히 / 3·4장 → 2×2 앨범 그리드
+  function renderPostImages(post) {
+    const images = getPostImages(post);
+    if (images.length === 0) return null;
+    const count = images.length;
+    const altBase = (post.author || "친구") + " 님이 올린 사진";
+    const figure = el("div", count === 1 ? "post-image" : "post-image post-image-album");
+
+    if (count === 1) {
+      const btn = el("button", "post-image-btn");
+      btn.type = "button";
+      btn.setAttribute("aria-label", "사진 크게 보기");
+      const img = document.createElement("img");
+      img.className = "post-image-img";
+      img.alt = altBase;
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.src = images[0];
+      btn.appendChild(img);
+      btn.addEventListener("click", function () { openLightbox(images, 0, altBase); });
+      figure.appendChild(btn);
+      return figure;
+    }
+
+    const grid = el("div", "post-image-grid count-" + count);
+    images.forEach(function (dataUrl, index) {
+      const btn = el("button", "post-image-btn post-image-tile");
+      btn.type = "button";
+      btn.dataset.imageIndex = String(index);
+      btn.setAttribute("aria-label", (index + 1) + "번째 사진 크게 보기 (" + (index + 1) + "/" + count + ")");
+      const img = document.createElement("img");
+      img.className = "post-image-img";
+      img.alt = altBase + " " + (index + 1);
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.src = dataUrl;
+      btn.appendChild(img);
+      btn.addEventListener("click", function () { openLightbox(images, index, altBase); });
+      grid.appendChild(btn);
+    });
+    figure.appendChild(grid);
     return figure;
   }
 
@@ -1579,11 +1613,43 @@
   }
 
   /* ── 사진 첨부 도우미 (로컬·온라인 공통) ── */
-  function isSafeImageData(value) {
+  // limit 을 넘기지 않으면 예전 1장(image_data) 호환을 위해 60만 자까지 허용해요.
+  function isSafeImageData(value, limit) {
+    const maxLength = typeof limit === "number" ? limit : IMAGE_LIMITS.legacyMaxDataLength;
     return typeof value === "string" &&
       value.length > 22 &&
-      value.length <= IMAGE_LIMITS.maxDataLength &&
+      value.length <= maxLength &&
       SAFE_IMAGE_RE.test(value);
+  }
+
+  // 새로 올리는 사진 1장 제한(450,000자 이하 · 데이터 URL 형식)
+  function isSafeNewImageData(value) {
+    return isSafeImageData(value, IMAGE_LIMITS.maxDataLength);
+  }
+
+  // 올리기 전 사진 목록 정리: 배열이면 최대 4장까지,
+  // 예전 형식(image_data 1장)만 있으면 1장짜리 배열로 바꿔요.
+  function normalizePostImagesInput(images, legacyImage) {
+    if (Array.isArray(images)) {
+      return images
+        .filter(isSafeNewImageData)
+        .slice(0, IMAGE_LIMITS.maxCount);
+    }
+    if (isSafeImageData(legacyImage)) return [legacyImage];
+    return [];
+  }
+
+  // 글에 저장된 사진 목록 — 새 형식(images_data 배열) 우선, 없으면 예전 image_data 1장.
+  function getPostImages(post) {
+    if (!post) return [];
+    if (Array.isArray(post.images_data)) {
+      const list = post.images_data
+        .filter(function (v) { return isSafeImageData(v); })
+        .slice(0, IMAGE_LIMITS.maxCount);
+      if (list.length) return list;
+    }
+    if (isSafeImageData(post.image_data)) return [post.image_data];
+    return [];
   }
 
   function imageSizeLabel(dataUrl) {
@@ -1603,8 +1669,8 @@
     });
   }
 
-  // 선택한 사진을 <canvas>에서 최대 960px·JPEG 0.78 품질로 줄여
-  // data URL 길이 600,000자(≈ 원본 450KB) 이하로 맞춰요.
+  // 선택한 사진 1장을 <canvas>에서 최대 960px·JPEG 0.78 품질로 줄여
+  // data URL 길이 450,000자(≈ 원본 JPEG 400KB 이하)로 맞춰요.
   async function compressImage(file) {
     const img = await loadImageFromFile(file);
     const srcW = img.naturalWidth || img.width;
@@ -1620,7 +1686,7 @@
     if (!ctx) throw new Error("IMAGE_PROCESS_FAILED");
 
     const qualities = [IMAGE_LIMITS.quality, 0.72, 0.66, 0.6, 0.54, 0.48, 0.42];
-    for (let pass = 0; pass < 6; pass++) {
+    for (let pass = 0; pass < 8; pass++) {
       canvas.width = w;
       canvas.height = h;
       ctx.fillStyle = "#ffffff";
@@ -1628,7 +1694,7 @@
       ctx.drawImage(img, 0, 0, w, h);
       for (let i = 0; i < qualities.length; i++) {
         const dataUrl = canvas.toDataURL("image/jpeg", qualities[i]);
-        if (isSafeImageData(dataUrl)) return { dataUrl: dataUrl, width: w, height: h };
+        if (isSafeNewImageData(dataUrl)) return { dataUrl: dataUrl, width: w, height: h };
       }
       w = Math.max(1, Math.round(w * 0.85));
       h = Math.max(1, Math.round(h * 0.85));
@@ -1637,73 +1703,168 @@
   }
 
   function renderImagePreview() {
-    const has = isSafeImageData(state.imageData);
+    const count = state.images.length;
+    const has = count > 0;
     els.imagePreview.hidden = !has;
+    els.imagePreview.replaceChildren();
     if (has) {
-      els.imagePreviewImg.src = state.imageData;
-      const dims = state.imageMeta ? (state.imageMeta.width + "×" + state.imageMeta.height + " · ") : "";
-      els.imagePreviewMeta.textContent = "사진 1장 · " + dims + "약 " + imageSizeLabel(state.imageData);
-    } else {
-      els.imagePreviewImg.removeAttribute("src");
-      els.imagePreviewMeta.textContent = "";
+      state.images.forEach(function (item, index) {
+        const thumb = el("div", "image-thumb");
+        thumb.setAttribute("role", "listitem");
+        thumb.dataset.imageIndex = String(index);
+
+        const img = document.createElement("img");
+        img.className = "image-preview-img";
+        img.alt = "첨부한 사진 " + (index + 1) + " 미리보기";
+        img.src = item.dataUrl;
+        img.title = (index + 1) + "번째 사진 · " + item.width + "×" + item.height +
+          " · 약 " + imageSizeLabel(item.dataUrl);
+        thumb.appendChild(img);
+
+        const removeBtn = el("button", "image-thumb-remove", "×");
+        removeBtn.type = "button";
+        removeBtn.dataset.imageRemove = String(index);
+        removeBtn.setAttribute("aria-label", (index + 1) + "번째 사진 빼기");
+        removeBtn.title = "이 사진 빼기";
+        removeBtn.addEventListener("click", function () { removeImageAt(index); });
+        thumb.appendChild(removeBtn);
+
+        els.imagePreview.appendChild(thumb);
+      });
+    }
+    if (els.imageCount) {
+      els.imageCount.textContent = count + "/" + IMAGE_LIMITS.maxCount + "장";
+      els.imageCount.classList.toggle("is-full", count >= IMAGE_LIMITS.maxCount);
     }
     els.imagePickBtn.classList.toggle("has-image", has);
+    els.imagePickBtn.classList.toggle("is-full", count >= IMAGE_LIMITS.maxCount);
     els.imagePickBtn.textContent = state.imageBusy
       ? "사진 준비 중…"
-      : (has ? "📷 다른 사진으로 바꾸기" : "📷 사진 올리기 (선택, 1장)");
+      : "📷 사진 올리기 (선택, 최대 4장)";
+  }
+
+  function removeImageAt(index) {
+    if (index < 0 || index >= state.images.length) return;
+    state.images.splice(index, 1);
+    if (els.postImage) els.postImage.value = "";
+    renderImagePreview();
   }
 
   function clearPostImage() {
-    state.imageData = "";
-    state.imageMeta = null;
+    state.images = [];
     state.imageBusy = false;
     if (els.postImage) els.postImage.value = "";
     renderImagePreview();
   }
 
   async function handleImageChange() {
-    const file = els.postImage.files && els.postImage.files[0];
-    if (!file || state.imageBusy) return;
-    if (!/^image\//i.test(file.type || "")) {
-      toast("사진 파일만 올릴 수 있어요");
+    const files = els.postImage.files ? Array.prototype.slice.call(els.postImage.files) : [];
+    if (files.length === 0) return;
+    if (state.imageBusy) {
       els.postImage.value = "";
       return;
     }
-    if (typeof file.size === "number" && file.size > IMAGE_LIMITS.maxSourceBytes) {
-      toast("사진이 너무 커요. 25MB 이하 사진을 골라 주세요");
+
+    const remaining = IMAGE_LIMITS.maxCount - state.images.length;
+    if (remaining <= 0) {
+      toast("사진은 한 글에 최대 4장까지 올릴 수 있어요");
       els.postImage.value = "";
       return;
     }
+
+    let accepted = files;
+    if (files.length > remaining) {
+      accepted = files.slice(0, remaining);
+      toast("사진은 한 글에 최대 4장까지 올릴 수 있어요");
+    }
+    // 같은 사진을 다시 고를 수 있도록 입력값을 비워 둬요.
+    els.postImage.value = "";
+
     state.imageBusy = true;
     renderImagePreview();
     if (!els.postError.hidden) setPostError("");
+
+    let failMessage = "";
     try {
-      const result = await compressImage(file);
-      state.imageData = result.dataUrl;
-      state.imageMeta = { width: result.width, height: result.height };
-    } catch (err) {
-      console.warn("[오이반] 사진 준비 실패:", err);
-      state.imageData = "";
-      state.imageMeta = null;
-      if (err && err.message === "IMAGE_TOO_BIG") toast("사진을 450KB 이하로 줄이지 못했어요. 다른 사진으로 다시 시도해 주세요");
-      else toast("사진을 불러오지 못했어요. 다른 사진으로 다시 시도해 주세요");
-      els.postImage.value = "";
+      for (let i = 0; i < accepted.length; i++) {
+        if (state.images.length >= IMAGE_LIMITS.maxCount) break;
+        const file = accepted[i];
+        if (!/^image\//i.test(file.type || "")) {
+          failMessage = "사진 파일만 올릴 수 있어요";
+          continue;
+        }
+        if (typeof file.size === "number" && file.size > IMAGE_LIMITS.maxSourceBytes) {
+          failMessage = "사진이 너무 커요. 25MB 이하 사진을 골라 주세요";
+          continue;
+        }
+        try {
+          const result = await compressImage(file);
+          if (state.images.length < IMAGE_LIMITS.maxCount) {
+            state.images.push({
+              dataUrl: result.dataUrl,
+              width: result.width,
+              height: result.height
+            });
+            renderImagePreview();
+          }
+        } catch (err) {
+          console.warn("[오이반] 사진 준비 실패:", err);
+          if (err && err.message === "IMAGE_TOO_BIG") {
+            failMessage = "사진을 400KB 이하로 줄이지 못했어요. 다른 사진으로 다시 시도해 주세요";
+          } else {
+            failMessage = "사진을 불러오지 못했어요. 다른 사진으로 다시 시도해 주세요";
+          }
+        }
+      }
     } finally {
       state.imageBusy = false;
       renderImagePreview();
+      if (failMessage) toast(failMessage);
     }
   }
 
-  /* ── 사진 크게 보기 (라이트박스) ── */
-  function openLightbox(dataUrl, altText) {
-    if (!isSafeImageData(dataUrl)) return;
+  /* ── 사진 크게 보기 (라이트박스 · 여러 장 좌우 넘기기) ── */
+  const lightboxState = { images: [], index: 0, altBase: "" };
+
+  function renderLightbox() {
+    const total = lightboxState.images.length;
+    if (total === 0) return;
+    const index = Math.max(0, Math.min(total - 1, lightboxState.index));
+    lightboxState.index = index;
+    const dataUrl = lightboxState.images[index];
     els.lightboxImg.src = dataUrl;
-    els.lightboxImg.alt = altText || "사진 크게 보기";
+    els.lightboxImg.alt = total > 1
+      ? ((lightboxState.altBase || "사진") + " (" + (index + 1) + "/" + total + ")")
+      : (lightboxState.altBase || "사진 크게 보기");
+    const multi = total > 1;
+    els.lightboxPrev.hidden = !multi;
+    els.lightboxNext.hidden = !multi;
+    els.lightboxCounter.hidden = !multi;
+    els.lightboxCounter.textContent = multi ? ((index + 1) + " / " + total) : "";
+    els.lightbox.classList.toggle("is-multi", multi);
+  }
+
+  function openLightbox(images, startIndex, altBase) {
+    const list = (Array.isArray(images) ? images : [images]).filter(function (v) {
+      return isSafeImageData(v);
+    }).slice(0, IMAGE_LIMITS.maxCount);
+    if (list.length === 0) return;
+    lightboxState.images = list;
+    lightboxState.index = Math.max(0, Math.min(list.length - 1, Number(startIndex) || 0));
+    lightboxState.altBase = altBase || "사진 크게 보기";
+    renderLightbox();
     if (typeof els.lightbox.showModal === "function") {
       if (!els.lightbox.open) els.lightbox.showModal();
     } else {
       toast("이 브라우저에서는 사진 크게 보기를 지원하지 않아요");
     }
+  }
+
+  function stepLightbox(delta) {
+    const total = lightboxState.images.length;
+    if (total <= 1) return;
+    lightboxState.index = (lightboxState.index + delta + total) % total;
+    renderLightbox();
   }
 
   function closeLightbox() {
@@ -1751,7 +1912,10 @@
       return;
     }
 
-    const imageData = isSafeImageData(state.imageData) ? state.imageData : null;
+    const imagesData = state.images
+      .map(function (item) { return item.dataUrl; })
+      .filter(isSafeNewImageData)
+      .slice(0, IMAGE_LIMITS.maxCount);
 
     setPostError("");
     state.actionBusy = true;
@@ -1764,7 +1928,7 @@
         stage: stage,
         tag: tag,
         content: content,
-        image_data: imageData,
+        images_data: imagesData,
         is_teacher: isTeacherPost
       });
 
@@ -2016,19 +2180,36 @@
       if (!els.postError.hidden) setPostError("");
     });
 
-    // 사진 첨부
+    // 사진 첨부 (여러 장 선택·이어서 추가, 최대 4장)
     els.postImage.addEventListener("change", handleImageChange);
-    els.imageRemoveBtn.addEventListener("click", function () {
-      clearPostImage();
-    });
 
-    // 사진 크게 보기(라이트박스) 닫기
+    // 사진 크게 보기(라이트박스): 닫기 · 좌우 넘기기 · 키보드 화살표
     els.lightboxClose.addEventListener("click", closeLightbox);
-    els.lightbox.addEventListener("click", function (event) {
-      if (event.target === els.lightbox) closeLightbox();
+    els.lightboxPrev.addEventListener("click", function () { stepLightbox(-1); });
+    els.lightboxNext.addEventListener("click", function () { stepLightbox(1); });
+    [els.lightbox, els.lightboxInner].forEach(function (node) {
+      if (!node) return;
+      node.addEventListener("click", function (event) {
+        if (event.target === node) closeLightbox();
+      });
+    });
+    document.addEventListener("keydown", function (event) {
+      if (!els.lightbox || !els.lightbox.open) return;
+      if (event.key === "ArrowLeft") {
+        if (lightboxState.images.length > 1) { event.preventDefault(); stepLightbox(-1); }
+      } else if (event.key === "ArrowRight") {
+        if (lightboxState.images.length > 1) { event.preventDefault(); stepLightbox(1); }
+      }
     });
     els.lightbox.addEventListener("close", function () {
       els.lightboxImg.removeAttribute("src");
+      lightboxState.images = [];
+      lightboxState.index = 0;
+      els.lightboxPrev.hidden = true;
+      els.lightboxNext.hidden = true;
+      els.lightboxCounter.hidden = true;
+      els.lightboxCounter.textContent = "";
+      els.lightbox.classList.remove("is-multi");
     });
 
     // 검색

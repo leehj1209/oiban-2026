@@ -130,16 +130,13 @@
               </div>
 
               <div class="field field-image">
-                <input id="post-image" name="image" class="image-input" type="file" accept="image/*" aria-describedby="post-image-hint">
-                <label for="post-image" class="image-pick-btn" id="image-pick-btn">📷 사진 올리기 (선택, 1장)</label>
-                <p id="post-image-hint" class="privacy-hint image-hint">사진은 1장만, 올리면 자동으로 보기 좋게 줄어들어요. 친구 얼굴이 나온 사진은 서로 양해를 구해요.</p>
-                <div id="image-preview" class="image-preview" hidden>
-                  <img id="image-preview-img" class="image-preview-img" alt="첨부한 사진 미리보기">
-                  <div class="image-preview-info">
-                    <span id="image-preview-meta" class="image-preview-meta"></span>
-                    <button type="button" id="image-remove-btn" class="image-remove-btn">사진 빼기</button>
-                  </div>
+                <input id="post-image" name="images" class="image-input" type="file" accept="image/*" multiple aria-describedby="post-image-hint">
+                <div class="image-pick-row">
+                  <label for="post-image" class="image-pick-btn" id="image-pick-btn">📷 사진 올리기 (선택, 최대 4장)</label>
+                  <span id="image-count" class="image-count" aria-live="polite">0/4장</span>
                 </div>
+                <p id="post-image-hint" class="privacy-hint image-hint">사진은 한 글에 최대 4장까지 올릴 수 있어요. 올리면 자동으로 보기 좋게 줄어들어요. 친구 얼굴이 나온 사진은 서로 양해를 구해요.</p>
+                <div id="image-preview" class="image-preview" role="list" aria-label="첨부한 사진 미리보기" hidden></div>
               </div>
 
               <button type="submit" class="btn btn-primary btn-block" id="post-submit">안부 남기기</button>
@@ -247,9 +244,12 @@
 
   <!-- ══════════════════ 사진 크게 보기 (라이트박스) ══════════════════ -->
   <dialog id="lightbox" class="lightbox" aria-label="사진 크게 보기">
-    <div class="lightbox-inner">
+    <div class="lightbox-inner" id="lightbox-inner">
       <button type="button" id="lightbox-close" class="lightbox-close" aria-label="사진 닫기">✕</button>
+      <button type="button" id="lightbox-prev" class="lightbox-nav lightbox-prev" aria-label="이전 사진" hidden>◀ 이전</button>
       <img id="lightbox-img" class="lightbox-img" alt="사진 크게 보기">
+      <button type="button" id="lightbox-next" class="lightbox-nav lightbox-next" aria-label="다음 사진" hidden>다음 ▶</button>
+      <div id="lightbox-counter" class="lightbox-counter" aria-live="polite" hidden></div>
     </div>
   </dialog>
 
