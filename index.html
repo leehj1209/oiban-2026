@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fbf5e8">
+  <meta name="description" content="2026년 버들초 오이반 졸업생과 선생님이 졸업 후에도 안부를 나누는 작은 공간">
+  <title>2026년 버들초 오이반</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%A5%92%3C/text%3E%3C/svg%3E">
+
+  <!-- 글꼴: 인터넷이 없어도 시스템 글꼴로 자연스럽게 보여요 -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Gowun+Dodum&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ══════════════════ 입장 비밀번호 게이트 ══════════════════ -->
+  <div id="gate" class="gate" role="dialog" aria-modal="true" aria-labelledby="gate-title">
+    <form id="gate-form" class="gate-card" novalidate>
+      <div class="gate-mark" aria-hidden="true">🥒</div>
+      <p class="gate-eyebrow">우리 반 전용 안부방</p>
+      <h1 id="gate-title" class="gate-title">2026년 버들초 오이반</h1>
+      <p class="gate-desc">
+        졸업한 오이반 친구들과 선생님이 함께하는 작은 공간이에요.<br>
+        우리 반 비밀번호를 입력하면 바로 들어올 수 있어요.
+      </p>
+
+      <div class="field">
+        <label for="gate-password">우리 반 입장 비밀번호</label>
+        <input id="gate-password" name="entry-password" type="password" autocomplete="off"
+               autocapitalize="off" spellcheck="false" placeholder="비밀번호를 입력해 주세요"
+               maxlength="30" required aria-describedby="gate-error">
+      </div>
+      <p id="gate-error" class="form-error gate-error" role="alert" hidden></p>
+
+      <button type="submit" class="btn btn-primary btn-block" id="gate-submit">안부방 들어가기</button>
+      <p class="gate-hint">비밀번호를 모르겠다면 선생님께 물어보세요.</p>
+    </form>
+  </div>
+
+  <!-- ══════════════════ 안부방 본 화면 ══════════════════ -->
+  <div id="app" class="app" hidden>
+
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="#top" aria-label="맨 위로">
+          <span class="brand-mark" aria-hidden="true">🥒</span>
+          <span class="brand-text">
+            <span class="brand-title" id="brand-title">2026년 버들초 오이반</span>
+            <span class="brand-sub">졸업생 안부방</span>
+          </span>
+        </a>
+        <div class="topbar-actions">
+          <button id="teacher-btn" class="chip-btn" type="button" aria-haspopup="dialog" aria-label="선생님 로그인">
+            <span aria-hidden="true">👩‍🏫</span><span id="teacher-btn-label" class="label-wide">선생님 로그인</span><span id="teacher-btn-label-short" class="label-narrow">선생님</span>
+          </button>
+          <button id="lock-btn" class="icon-btn" type="button" aria-label="잠그기 (나가기)" title="잠그기">
+            <span class="icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>
+            </span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div id="teacher-banner" class="teacher-banner" hidden>
+      <span>👩‍🏫 <strong>선생님 모드</strong>가 켜져 있어요. 새 글·댓글에 <strong>선생님</strong> 배지가 붙고, 모든 글과 댓글을 지울 수 있어요.</span>
+      <button id="teacher-off-btn" type="button" class="link-btn">끄기</button>
+    </div>
+
+    <div class="page" id="top">
+      <div class="layout">
+
+        <!-- ───── 왼쪽(모바일에서는 위): 인사말 + 글쓰기 ───── -->
+        <aside class="sidebar">
+
+          <section class="greeting-card" aria-labelledby="greeting-title">
+            <span class="tape tape-left" aria-hidden="true"></span>
+            <span class="tape tape-right" aria-hidden="true"></span>
+            <div class="greeting-head">
+              <span class="greeting-stamp" aria-hidden="true">🌱</span>
+              <div>
+                <p class="greeting-eyebrow">선생님의 한마디</p>
+                <h2 id="greeting-title" class="greeting-title">오이반 친구들에게</h2>
+              </div>
+            </div>
+            <p id="greeting-body" class="greeting-body"></p>
+            <p class="greeting-sign" id="greeting-sign">— 이화정 선생님</p>
+          </section>
+
+          <section class="composer card" id="composer" aria-labelledby="composer-title">
+            <div class="composer-head">
+              <h2 id="composer-title" class="section-title">안부 남기기</h2>
+              <span class="composer-sub">짧게 한 줄도 좋아요</span>
+            </div>
+            <p id="post-teacher-note" class="teacher-note" hidden>🌷 선생님 모드로 작성 중이에요 — 작성자 옆에 ‘선생님’ 배지가 붙어요.</p>
+            <form id="post-form" novalidate>
+              <div class="field-row">
+                <div class="field">
+                  <label for="post-author">이름</label>
+                  <input id="post-author" name="author" type="text" maxlength="20"
+                         placeholder="예: 민준 (성 빼고 이름만)" autocomplete="off" autocapitalize="off"
+                         aria-describedby="post-author-hint" required>
+                </div>
+                <div class="field">
+                  <label for="post-stage">시기</label>
+                  <select id="post-stage" name="stage"></select>
+                </div>
+              </div>
+              <p id="post-author-hint" class="privacy-hint">개인정보 보호를 위해 성 없이 이름만 적어 주세요.</p>
+
+              <div class="field field-tag">
+                <label for="post-tag">근황 태그</label>
+                <select id="post-tag" name="tag"></select>
+              </div>
+
+              <div class="field field-content">
+                <label for="post-content">하고 싶은 말</label>
+                <textarea id="post-content" name="content" rows="4" maxlength="500"
+                          placeholder="요즘 어떻게 지내? 선생님께 전하고 싶은 소식이나 안부를 편하게 적어 주세요."
+                          required></textarea>
+                <div class="field-meta">
+                  <span id="post-error" class="form-error" role="alert" hidden></span>
+                  <span id="post-count" class="counter">0 / 500</span>
+                </div>
+              </div>
+
+              <button type="submit" class="btn btn-primary btn-block" id="post-submit">안부 남기기</button>
+            </form>
+          </section>
+
+        </aside>
+
+        <!-- ───── 오른쪽(모바일에서는 아래): 검색·필터 + 글 목록 ───── -->
+        <main class="main">
+
+          <section class="toolbar" aria-label="글 검색과 분류">
+            <div class="search-box">
+              <span class="icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              </span>
+              <input id="search-input" type="search" placeholder="이름이나 내용으로 찾아보기"
+                     aria-label="안부 글 검색" autocomplete="off">
+            </div>
+
+            <div id="stage-tabs" class="stage-tabs" role="group" aria-label="시기별로 보기" hidden></div>
+
+            <div id="tag-filters" class="tag-filters" role="group" aria-label="근황 태그로 보기"></div>
+
+            <div class="feed-meta">
+              <p id="mode-note" class="mode-note mode-local"></p>
+              <p id="feed-count" class="feed-count"></p>
+            </div>
+          </section>
+
+          <section id="feed" class="feed" aria-label="안부 글 목록"></section>
+
+          <div id="empty-state" class="empty card" hidden>
+            <div class="empty-mark" aria-hidden="true">🍃</div>
+            <p class="empty-title" id="empty-title">아직 첫 안부가 없어요</p>
+            <p class="empty-desc" id="empty-desc">먼저 한 줄 남겨 볼까요? 짧아도 괜찮아요.</p>
+            <button type="button" class="btn btn-primary btn-sm" id="empty-action">첫 안부 남기기</button>
+          </div>
+
+        </main>
+      </div>
+    </div>
+
+    <footer class="footer">
+      <p id="footer-text">2026년 버들초 오이반 · 졸업생과 선생님이 함께하는 작은 안부방</p>
+    </footer>
+  </div>
+
+  <!-- ══════════════════ 선생님 로그인 / 모드 다이얼로그 ══════════════════ -->
+  <dialog id="teacher-dialog" class="modal" aria-labelledby="teacher-dialog-title">
+    <div class="modal-card">
+      <div id="teacher-login-view" class="modal-view">
+        <div class="modal-head">
+          <span class="modal-mark" aria-hidden="true">👩‍🏫</span>
+          <div>
+            <h2 id="teacher-dialog-title" class="modal-title">선생님 로그인</h2>
+            <p class="modal-desc">관리 비밀번호를 입력하면 선생님 모드가 켜져요.</p>
+          </div>
+        </div>
+        <form id="teacher-form" class="modal-form" novalidate>
+          <div class="field">
+            <label for="teacher-password">선생님 관리 비밀번호</label>
+            <input id="teacher-password" type="password" autocomplete="off" placeholder="비밀번호를 입력해 주세요" maxlength="60" required>
+            <p id="teacher-error" class="form-error" role="alert" hidden></p>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close-dialog>닫기</button>
+            <button type="submit" class="btn btn-primary">로그인</button>
+          </div>
+        </form>
+      </div>
+
+      <div id="teacher-active-view" class="modal-view" hidden>
+        <div class="modal-head">
+          <span class="modal-mark" aria-hidden="true">🌷</span>
+          <div>
+            <h2 class="modal-title">선생님 모드가 켜져 있어요</h2>
+            <p class="modal-desc">새 글·댓글에 ‘선생님’ 배지가 붙고, 모든 글과 댓글을 지울 수 있어요.</p>
+          </div>
+        </div>
+        <div class="modal-actions modal-actions-spaced">
+          <button type="button" class="btn btn-ghost" data-close-dialog>닫기</button>
+          <button type="button" class="btn btn-danger" id="teacher-logout-btn">선생님 모드 끄기</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ══════════════════ 삭제 확인 다이얼로그 ══════════════════ -->
+  <dialog id="confirm-dialog" class="modal" aria-labelledby="confirm-title">
+    <form method="dialog" class="modal-card">
+      <div class="modal-head">
+        <span class="modal-mark modal-mark-danger" aria-hidden="true">🗑️</span>
+        <div>
+          <h2 id="confirm-title" class="modal-title">삭제할까요?</h2>
+        </div>
+      </div>
+      <p id="confirm-message" class="modal-body-text"></p>
+      <div class="modal-actions">
+        <button type="submit" value="cancel" class="btn btn-ghost">취소</button>
+        <button type="submit" value="ok" id="confirm-ok" class="btn btn-danger">삭제하기</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ══════════════════ 알림 토스트 ══════════════════ -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
